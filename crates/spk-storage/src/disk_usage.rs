@@ -640,10 +640,9 @@ pub async fn get_version_builds_disk_usage(
 /// A helper to return the disk usage in bytes of the given build (all
 /// components) in the given repo(s).
 ///
-/// Note: builds with no files (at all) will return a
-/// DiskUsageBuildNotFound error because at least one file is needed to
-/// calculate a walked disk usage entry. For example, commands like
-/// 'spk convert pip ...'  can generate /src builds for python
+/// Note: builds with no files (at all) return a size of 0 because no
+/// walked disk usage entry is produced for them. For example, commands
+/// like 'spk convert pip ...' can generate /src builds for python
 /// packages that have no files in them.
 pub async fn get_build_disk_usage(
     repos: &Vec<(String, RepositoryHandle)>,
@@ -660,14 +659,15 @@ pub async fn get_build_disk_usage(
         .build();
     let mut walked = du_walker.grouped_du_walk();
 
-    if let Some(grouped_entry) = walked.try_next().await? {
-        // There should be only one entry, because this was given a
-        // build ident (pkg/ver/build) as a starting point and told to
-        // group by that build ident.
-        Ok(grouped_entry.size)
-    } else {
-        Err(Error::DiskUsageBuildNotFound(build_ident.to_string()).into())
-    }
+    // There should be at most one entry, because this was given a
+    // build ident (pkg/ver/build) as a starting point and told to
+    // group by that build ident. No entry means there was nothing to
+    // count.
+    Ok(walked
+        .try_next()
+        .await?
+        .map(|grouped_entry| grouped_entry.size)
+        .unwrap_or(0))
 }
 
 /// A helper to return the grouped disk usage of a given set of
