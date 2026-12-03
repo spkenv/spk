@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // https://github.com/spkenv/spk
 
+use std::io::Write;
+
 use clap::Parser;
 use clap::builder::TypedValueParser;
-use miette::{Context, Result};
+use miette::{Context, IntoDiagnostic, Result};
 use spfs::prelude::*;
 use spfs::storage::fallback::FallbackProxy;
 use spfs::{Error, RenderResult, graph};
@@ -84,7 +86,19 @@ impl CmdRender {
         };
 
         tracing::debug!("render(s) completed successfully");
-        println!("{}", serde_json::json!(rendered));
+        // `println!` panics if stdout is closed (eg: the reader hit Ctrl+C), so
+        // write explicitly and treat a broken pipe as the end of the output.
+        match writeln!(std::io::stdout(), "{}", serde_json::json!(rendered)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                tracing::debug!("stdout closed before the render result was written");
+            }
+            Err(err) => {
+                return Err(err)
+                    .into_diagnostic()
+                    .wrap_err("Failed to write result");
+            }
+        }
 
         Ok(0)
     }
