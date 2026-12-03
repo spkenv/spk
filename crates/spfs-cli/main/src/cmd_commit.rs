@@ -158,9 +158,24 @@ impl CmdCommit {
         let mut runtime = spfs::active_runtime().await?;
 
         if !runtime.status.editable {
-            return Err(spfs::Error::String(
-                "Active runtime is not editable, nothing to commit".into(),
-            ));
+            // A non-editable runtime has no working changes to commit, but a
+            // platform of its existing stack can still be created to give it
+            // a tag. Any stale files in the upper dir are not part of the
+            // mounted environment and so are intentionally left out.
+            let is_platform = self.kind.as_deref() == Some("platform");
+            if !(is_platform && !self.tags.is_empty()) {
+                return Err(spfs::Error::String(
+                    "Active runtime is not editable, nothing to commit".into(),
+                ));
+            }
+            if runtime.status.stack.is_empty() && !self.allow_empty {
+                return Err(spfs::Error::NothingToCommit);
+            }
+            tracing::warn!("active runtime is not editable, tagging its existing stack as-is");
+            return Ok(repo
+                .create_platform(runtime.status.stack.clone())
+                .await?
+                .into());
         }
 
         match self.kind.clone().unwrap_or_default().as_str() {
