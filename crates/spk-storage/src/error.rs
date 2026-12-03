@@ -68,8 +68,6 @@ pub enum Error {
     SpkConfigError(#[from] spk_config::Error),
     #[error("No disk usage: version '{0}' not found")]
     DiskUsageVersionNotFound(String),
-    #[error("No disk usage: build '{0}' not found")]
-    DiskUsageBuildNotFound(String),
 
     #[error("Unable to open flatbuffer index file for repo: {0}")]
     IndexOpenError(#[source] std::io::Error),
