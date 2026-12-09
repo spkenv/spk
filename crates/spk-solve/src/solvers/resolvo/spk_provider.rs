@@ -973,6 +973,21 @@ impl DependencyProvider for SpkProvider {
                         continue;
                     };
 
+                    // A request that names a repository can only be satisfied
+                    // by a package from that repository. Building from source
+                    // is not allowed either, matching the step solver.
+                    if let Some(requested_repo) = &pkg_request.pkg.repository_name
+                        && (located_build_ident_with_component.ident.repository_name()
+                            != requested_repo
+                            || located_build_ident_with_component.requires_build_from_source)
+                    {
+                        tracing::trace!(pkg_request = %pkg_request.pkg, ident = %located_build_ident_with_component.ident, "wrong source repository");
+                        if inverse {
+                            selected.push(*candidate);
+                        }
+                        continue;
+                    }
+
                     let compatible = pkg_request
                         .is_version_applicable(located_build_ident_with_component.ident.version());
                     if compatible.is_ok() {

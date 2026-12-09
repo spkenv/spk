@@ -3975,3 +3975,97 @@ async fn build_environment_var_options_found_in_solution(#[case] mut solver: Sol
         solution.options()
     );
 }
+
+/// Returns the name of the repository a resolved package was taken from.
+fn source_repo_name(solution: &Solution, pkg: &str) -> String {
+    match &solution
+        .get(pkg)
+        .expect("expected package to be in solution")
+        .source
+    {
+        PackageSource::Repository { repo, .. } => repo.name().to_string(),
+        _ => panic!("expected pkg to have a repo source"),
+    }
+}
+
+/// A request that names a repository must be satisfied from that repository,
+/// even when another enabled repository has the same (or a better) build.
+#[rstest]
+#[case::step(step_solver())]
+#[case::resolvo(resolvo_solver())]
+#[tokio::test]
+async fn test_solver_request_repo_name_is_respected(
+    #[case] mut solver: SolverImpl,
+    #[values(true, false)] named_is_first: bool,
+    #[values("my-pkg", "my-pkg/=1.0.0")] request: &str,
+) {
+    let repo_a = make_repo!([{"pkg": "my-pkg/1.0.0"}]);
+    let repo_b = make_repo!([{"pkg": "my-pkg/1.0.0"}, {"pkg": "my-pkg/2.0.0"}]);
+    let name_a = repo_a.name().to_string();
+
+    // Vary the add order so the result doesn't depend on repo order.
+    let repos = if named_is_first {
+        [repo_a, repo_b]
+    } else {
+        [repo_b, repo_a]
+    };
+    for repo in repos {
+        solver.add_repository(Arc::new(repo));
+    }
+    let request = format!("{name_a}/{request}");
+    solver.add_request(pinned_request!(request));
+
+    let solution = run_and_print_resolve_for_tests(&mut solver).await.unwrap();
+    assert_resolved!(solution, "my-pkg", "1.0.0");
+    assert_eq!(source_repo_name(&solution, "my-pkg"), name_a);
+}
+
+/// A request that names a repository that does not have the package must
+/// fail instead of falling back to another repository.
+#[rstest]
+#[case::step(step_solver())]
+#[case::resolvo(resolvo_solver())]
+#[tokio::test]
+async fn test_solver_request_repo_name_without_package_fails(#[case] mut solver: SolverImpl) {
+    let repo_a = make_repo!([{"pkg": "other/1.0.0"}]);
+    let repo_b = make_repo!([{"pkg": "my-pkg/1.0.0"}]);
+    let name_a = repo_a.name().to_string();
+
+    solver.add_repository(Arc::new(repo_a));
+    solver.add_repository(Arc::new(repo_b));
+    let request = format!("{name_a}/my-pkg");
+    solver.add_request(pinned_request!(request));
+
+    let result = run_and_print_resolve_for_tests(&mut solver).await;
+    assert!(
+        result.is_err(),
+        "request for a package in the wrong repo should not resolve"
+    );
+}
+
+/// A repository name in a request for a dependency is also respected.
+#[rstest]
+#[case::step(step_solver())]
+#[case::resolvo(resolvo_solver())]
+#[tokio::test]
+async fn test_solver_dependency_repo_name_is_respected(#[case] mut solver: SolverImpl) {
+    let repo_a = make_repo!([{"pkg": "dep/1.0.0"}]);
+    let repo_b = make_repo!([
+        {"pkg": "dep/1.0.0"},
+        {"pkg": "dep/2.0.0"},
+    ]);
+    let name_a = repo_a.name().to_string();
+    let repo_c = make_repo!([{
+        "pkg": "top/1.0.0",
+        "install": {"requirements": [{"pkg": format!("{name_a}/dep")}]},
+    }]);
+
+    solver.add_repository(Arc::new(repo_b));
+    solver.add_repository(Arc::new(repo_a));
+    solver.add_repository(Arc::new(repo_c));
+    solver.add_request(pinned_request!("top"));
+
+    let solution = run_and_print_resolve_for_tests(&mut solver).await.unwrap();
+    assert_resolved!(solution, "dep", "1.0.0");
+    assert_eq!(source_repo_name(&solution, "dep"), name_a);
+}
