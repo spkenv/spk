@@ -11,6 +11,9 @@ use spk_schema_foundation::option_map::OptionMap;
 const BUILD_NAME: &str = "build";
 const INSTALL_NAME: &str = "install";
 const SOURCES_NAME: &str = "sources";
+/// Accepted as an alias for [`SOURCES_NAME`] when parsing, for consistency
+/// with the `source` spelling used elsewhere.
+const SOURCE_ALIAS: &str = "source";
 const TEST_STAGES: &[&str] = &[BUILD_NAME, INSTALL_NAME, SOURCES_NAME];
 
 /// Test is an executable script that runs in a specific
@@ -87,7 +90,7 @@ impl FromStr for TestStage {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            SOURCES_NAME => Ok(Self::Sources),
+            SOURCES_NAME | SOURCE_ALIAS => Ok(Self::Sources),
             BUILD_NAME => Ok(Self::Build),
             INSTALL_NAME => Ok(Self::Install),
             other => Err(crate::Error::String(format!(
@@ -96,3 +99,7 @@ impl FromStr for TestStage {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "./test_test.rs"]
+mod test_test;
