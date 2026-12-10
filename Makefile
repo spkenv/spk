@@ -23,6 +23,10 @@ endif
 # Create a file called "config.mak" to configure variables.
 -include config.mak
 
+# Set explicitly; otherwise the first target parsed (from the included
+# platform makefile) becomes the default goal.
+.DEFAULT_GOAL := default
+
 default: build
 
 .PHONY: act
