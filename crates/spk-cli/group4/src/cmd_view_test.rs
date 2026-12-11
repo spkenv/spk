@@ -272,3 +272,11 @@ recipes: []
         err,
     );
 }
+
+#[rstest]
+#[case(&["view", "python/3.7.3"], false)]
+#[case(&["view", "--recipe", "python/3.7.3"], true)]
+fn recipe_flag_parsing(#[case] args: &[&str], #[case] expected: bool) {
+    let opt = Opt::try_parse_from(args).expect("args should parse");
+    assert_eq!(opt.view.recipe, expected);
+}
