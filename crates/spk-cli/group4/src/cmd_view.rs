@@ -140,6 +140,33 @@ pub struct View {
     /// first build (the default)
     #[clap(long)]
     recipe: bool,
+
+    /// When set, specs and recipes are written here instead of stdout.
+    /// Only used by tests.
+    #[clap(skip)]
+    spec_output: Option<Arc<std::sync::Mutex<Vec<u8>>>>,
+}
+
+/// A writer that appends to a shared buffer
+struct SharedBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Pick a deterministic build: real builds before embedded stubs, then by
+/// build id. A repo's listing order is not stable.
+fn pick_first_build(builds: &[BuildIdent]) -> Option<&BuildIdent> {
+    builds
+        .iter()
+        .min_by_key(|b| (b.build().is_embedded(), b.build().to_string()))
 }
 
 #[async_trait::async_trait]
@@ -796,25 +823,26 @@ impl View {
         // to be converted to something that could be serialized, or
         // pieces extracted individually from the index packages, for
         // this to work.
-        match &self.format.clone().unwrap_or_default() {
-            OutputFormat::Yaml => serde_yaml::to_writer(std::io::stdout(), &*package_spec)
-                .into_diagnostic()
-                .wrap_err("Failed to serialize loaded spec")?,
-            OutputFormat::Json => serde_json::to_writer(std::io::stdout(), &*package_spec)
-                .into_diagnostic()
-                .wrap_err("Failed to serialize loaded spec")?,
-            OutputFormat::Env => tracing::warn!(ENV_FORMAT_NOT_SUPPORTED_HERE),
-        }
-        Ok(0)
+        self.write_spec(&*package_spec)
     }
 
     /// Display a version recipe in the requested output format
     fn print_recipe<T: Serialize + ?Sized>(&self, recipe: &T) -> Result<i32> {
+        self.write_spec(recipe)
+    }
+
+    /// Serialize a spec or recipe in the requested output format to stdout
+    /// (or to the test capture buffer)
+    fn write_spec<T: Serialize + ?Sized>(&self, value: &T) -> Result<i32> {
+        let writer: Box<dyn std::io::Write> = match &self.spec_output {
+            Some(buf) => Box::new(SharedBuffer(Arc::clone(buf))),
+            None => Box::new(std::io::stdout()),
+        };
         match &self.format.clone().unwrap_or_default() {
-            OutputFormat::Yaml => serde_yaml::to_writer(std::io::stdout(), recipe)
+            OutputFormat::Yaml => serde_yaml::to_writer(writer, value)
                 .into_diagnostic()
                 .wrap_err("Failed to serialize loaded spec")?,
-            OutputFormat::Json => serde_json::to_writer(std::io::stdout(), recipe)
+            OutputFormat::Json => serde_json::to_writer(writer, value)
                 .into_diagnostic()
                 .wrap_err("Failed to serialize loaded spec")?,
             OutputFormat::Env => tracing::warn!(ENV_FORMAT_NOT_SUPPORTED_HERE),
@@ -830,12 +858,7 @@ impl View {
         ident: &VersionIdent,
     ) -> Option<Result<i32>> {
         match repo.list_package_builds(ident).await {
-            // Pick a deterministic build: real builds before embedded
-            // stubs, then by build id. The repo's listing order is not stable.
-            Ok(builds) => match builds
-                .iter()
-                .min_by_key(|b| (b.build().is_embedded(), b.build().to_string()))
-            {
+            Ok(builds) => match pick_first_build(&builds) {
                 Some(build_ident) => match repo.read_package(build_ident).await {
                     Ok(package_spec) => Some(self.print_build_spec(package_spec)),
                     Err(err) => {
