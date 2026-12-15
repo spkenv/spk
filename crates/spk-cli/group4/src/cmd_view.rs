@@ -17,7 +17,6 @@ use serde::Serialize;
 use spfs::Digest;
 use spfs::find_path::ObjectPathEntry;
 use spfs::graph::{HasKind, ObjectKind};
-use spfs::io::Pluralize;
 use spk_cli_common::with_version_and_build_set::WithVersionSet;
 use spk_cli_common::{
     CommandArgs,
@@ -136,6 +135,38 @@ pub struct View {
     /// The default is to not do a full solve.
     #[clap(long)]
     full_solve: bool,
+
+    /// Show the recipe for the package/version, instead of the spec of its
+    /// first build (the default)
+    #[clap(long)]
+    recipe: bool,
+
+    /// When set, specs and recipes are written here instead of stdout.
+    /// Only used by tests.
+    #[clap(skip)]
+    spec_output: Option<Arc<std::sync::Mutex<Vec<u8>>>>,
+}
+
+/// A writer that appends to a shared buffer
+struct SharedBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Pick a deterministic build: real builds before embedded stubs, then by
+/// build id. A repo's listing order is not stable.
+fn pick_first_build(builds: &[BuildIdent]) -> Option<&BuildIdent> {
+    builds
+        .iter()
+        .min_by_key(|b| (b.build().is_embedded(), b.build().to_string()))
 }
 
 #[async_trait::async_trait]
@@ -792,11 +823,26 @@ impl View {
         // to be converted to something that could be serialized, or
         // pieces extracted individually from the index packages, for
         // this to work.
+        self.write_spec(&*package_spec)
+    }
+
+    /// Display a version recipe in the requested output format
+    fn print_recipe<T: Serialize + ?Sized>(&self, recipe: &T) -> Result<i32> {
+        self.write_spec(recipe)
+    }
+
+    /// Serialize a spec or recipe in the requested output format to stdout
+    /// (or to the test capture buffer)
+    fn write_spec<T: Serialize + ?Sized>(&self, value: &T) -> Result<i32> {
+        let writer: Box<dyn std::io::Write> = match &self.spec_output {
+            Some(buf) => Box::new(SharedBuffer(Arc::clone(buf))),
+            None => Box::new(std::io::stdout()),
+        };
         match &self.format.clone().unwrap_or_default() {
-            OutputFormat::Yaml => serde_yaml::to_writer(std::io::stdout(), &*package_spec)
+            OutputFormat::Yaml => serde_yaml::to_writer(writer, value)
                 .into_diagnostic()
                 .wrap_err("Failed to serialize loaded spec")?,
-            OutputFormat::Json => serde_json::to_writer(std::io::stdout(), &*package_spec)
+            OutputFormat::Json => serde_json::to_writer(writer, value)
                 .into_diagnostic()
                 .wrap_err("Failed to serialize loaded spec")?,
             OutputFormat::Env => tracing::warn!(ENV_FORMAT_NOT_SUPPORTED_HERE),
@@ -804,14 +850,41 @@ impl View {
         Ok(0)
     }
 
+    /// Display the spec of the first build of a version found in the
+    /// given repo, preferring real builds over embedded ones. Returns None if the repo has no readable builds.
+    async fn print_first_build(
+        &self,
+        repo: &RepositoryHandle,
+        ident: &VersionIdent,
+    ) -> Option<Result<i32>> {
+        match repo.list_package_builds(ident).await {
+            Ok(builds) => match pick_first_build(&builds) {
+                Some(build_ident) => match repo.read_package(build_ident).await {
+                    Ok(package_spec) => Some(self.print_build_spec(package_spec)),
+                    Err(err) => {
+                        tracing::trace!("Unable to read package for build: {err}");
+                        None
+                    }
+                },
+                None => None,
+            },
+            Err(err) => {
+                tracing::trace!("{} repo has no builds for this version: {err}", repo.name());
+                None
+            }
+        }
+    }
+
     /// Display information on the package by looking up its
     /// specification or recipe directly based on these rules about
-    /// what is in the given package identifier.
+    /// what is in the given package identifier. Versions output the
+    /// spec of their first build, unless `--recipe` is given.
     ///
     /// ```txt
-    /// spk info python <-- outputs the version spec for the latest python version
+    /// spk info python <-- outputs the first build spec of the latest python version
     /// spk info python/3 <!- error, no version spec for python/3 (show available versions)
-    /// spk info python/3.7.3 <-- outputs the version spec
+    /// spk info python/3.7.3 <-- outputs the first build spec of the version
+    /// spk info --recipe python/3.7.3 <-- outputs the version recipe
     /// spk info python/3.7.3/src <-- outputs the build spec
     /// spk info python/3.7.3/F4E632 <-- outputs the build spec
     /// ```
@@ -861,25 +934,25 @@ impl View {
         if !request.pkg.version.is_empty() {
             let temp_ident: AnyIdent = request.pkg.clone().try_into()?;
             let ident: VersionIdent = temp_ident.to_version_ident();
+            // By default, show the first build of the version. Use
+            // --recipe to show the version recipe instead.
+            if !self.recipe {
+                for repo in repos {
+                    if let Some(result) = self.print_first_build(repo, &ident).await {
+                        return result;
+                    }
+                }
+            }
+
             for repo in repos {
                 match repo.read_recipe(&ident).await {
                     Ok(version_recipe) => {
-                        match &self.format.clone().unwrap_or_default() {
-                            OutputFormat::Yaml => {
-                                serde_yaml::to_writer(std::io::stdout(), &*version_recipe)
-                                    .into_diagnostic()
-                                    .wrap_err("Failed to serialize loaded spec")?
-                            }
-                            OutputFormat::Json => {
-                                serde_json::to_writer(std::io::stdout(), &*version_recipe)
-                                    .into_diagnostic()
-                                    .wrap_err("Failed to serialize loaded spec")?
-                            }
-                            OutputFormat::Env => {
-                                tracing::warn!(ENV_FORMAT_NOT_SUPPORTED_HERE)
-                            }
+                        if !self.recipe {
+                            tracing::info!(
+                                "No builds found for {ident}. Output the version recipe instead."
+                            );
                         }
-                        return Ok(0);
+                        return self.print_recipe(&*version_recipe);
                     }
                     Err(err) => {
                         tracing::debug!("Unable to read recipe from {}: {err}", repo.name());
@@ -887,29 +960,11 @@ impl View {
                         // Older repos can contain builds for a version, and have build specs,
                         // but not have a version recipe in the repo. In those cases, we show
                         // a build spec in lieu of a version recipe.
-                        match repo.list_package_builds(&ident).await {
-                            Ok(builds) if !builds.is_empty() => {
-                                let build_ident = &builds[0];
-                                match repo.read_package(build_ident).await {
-                                    Ok(package_spec) => {
-                                        let result = self.print_build_spec(package_spec);
-                                        let number = builds.len();
-                                        tracing::info!(
-                                            "No version recipe exists. But found {number} {}. Output a build spec instead.",
-                                            "build".pluralize(number)
-                                        );
-                                        return result;
-                                    }
-                                    Err(err) => {
-                                        tracing::trace!("Unable to read package for build: {err}")
-                                    }
-                                }
-                            }
-                            Ok(_) => {}
-                            Err(err) => tracing::trace!(
-                                "{} repo has no builds for this version: {err}",
-                                repo.name()
-                            ),
+                        if let Some(result) = self.print_first_build(repo, &ident).await {
+                            tracing::info!(
+                                "No version recipe exists. Output a build spec instead."
+                            );
+                            return result;
                         }
                     }
                 }
