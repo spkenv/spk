@@ -38,7 +38,6 @@ unix_mode = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true }
-serial_test = { workspace = true }
 spfstest = { workspace = true }
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }

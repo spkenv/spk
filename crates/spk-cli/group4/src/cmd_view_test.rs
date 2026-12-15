@@ -11,6 +11,7 @@ use rstest::{fixture, rstest};
 use spfs::RemoteAddress;
 use spfs::config::Remote;
 use spfs::runtime::makedirs_with_perms;
+use spfstest::spfstest;
 use spk_cli_common::Run;
 use spk_schema::ident_component::Component;
 use spk_schema::{BuildIdent, recipe, spec};
@@ -362,6 +363,7 @@ async fn setup_repo(rt: &mut RuntimeLock, contents: Contents) -> TempRepo {
     remote_repo
 }
 
+#[spfstest]
 #[rstest]
 #[case::recipe_and_build(Contents::RecipeAndBuilds, &["view", "my-pkg/1.0.0"])]
 #[case::recipe_and_build_flag(Contents::RecipeAndBuilds, &["view", "--recipe", "my-pkg/1.0.0"])]
@@ -376,7 +378,6 @@ async fn setup_repo(rt: &mut RuntimeLock, contents: Contents) -> TempRepo {
 #[case::explicit_build(Contents::RecipeAndBuilds, &["view", "my-pkg/1.0.0/BGSHW3CN"])]
 #[case::explicit_build_flag(Contents::RecipeAndBuilds, &["view", "--recipe", "my-pkg/1.0.0/BGSHW3CN"])]
 #[tokio::test]
-#[serial_test::serial(spfs)]
 async fn view_version_succeeds(#[case] contents: Contents, #[case] args: &[&str]) {
     let mut rt = spfs_runtime().await;
     let _repo = setup_repo(&mut rt, contents).await;
@@ -385,9 +386,9 @@ async fn view_version_succeeds(#[case] contents: Contents, #[case] args: &[&str]
     assert_eq!(opt.view.run().await.unwrap(), 0);
 }
 
+#[spfstest]
 #[rstest]
 #[tokio::test]
-#[serial_test::serial(spfs)]
 async fn view_missing_version_lists_available_versions() {
     let mut rt = spfs_runtime().await;
     let _repo = setup_repo(&mut rt, Contents::RecipeAndBuilds).await;
@@ -407,12 +408,12 @@ async fn run_capture_json(args: &[&str]) -> serde_json::Value {
     serde_json::from_slice(&bytes).expect("output should be a single json document")
 }
 
+#[spfstest]
 #[rstest]
 #[case::default_shows_first_build(&["view", "--format", "json", "my-pkg/1.0.0"], true)]
 #[case::name_only_shows_first_build(&["view", "--format", "json", "my-pkg"], true)]
 #[case::recipe_flag_shows_recipe(&["view", "--format", "json", "--recipe", "my-pkg/1.0.0"], false)]
 #[tokio::test]
-#[serial_test::serial(spfs)]
 async fn view_output_is_build_or_recipe(#[case] args: &[&str], #[case] expect_build: bool) {
     let mut rt = spfs_runtime().await;
     let _repo = setup_repo(&mut rt, Contents::RecipeAndBuilds).await;
@@ -425,11 +426,11 @@ async fn view_output_is_build_or_recipe(#[case] args: &[&str], #[case] expect_bu
     }
 }
 
+#[spfstest]
 #[rstest]
 #[case::default(&["view", "--format", "json", "my-pkg/1.0.0"])]
 #[case::recipe_flag(&["view", "--format", "json", "--recipe", "my-pkg/1.0.0"])]
 #[tokio::test]
-#[serial_test::serial(spfs)]
 async fn view_output_falls_back_when_only_one_kind_exists(#[case] args: &[&str]) {
     // Recipe only: both modes output the recipe.
     let mut rt = spfs_runtime().await;
@@ -437,11 +438,11 @@ async fn view_output_falls_back_when_only_one_kind_exists(#[case] args: &[&str])
     assert_eq!(run_capture_json(args).await["pkg"], "my-pkg/1.0.0");
 }
 
+#[spfstest]
 #[rstest]
 #[case::default(&["view", "--format", "json", "my-pkg/1.0.0"])]
 #[case::recipe_flag(&["view", "--format", "json", "--recipe", "my-pkg/1.0.0"])]
 #[tokio::test]
-#[serial_test::serial(spfs)]
 async fn view_output_falls_back_to_build_when_no_recipe(#[case] args: &[&str]) {
     // Build only (older repo): both modes output the build spec.
     let mut rt = spfs_runtime().await;
