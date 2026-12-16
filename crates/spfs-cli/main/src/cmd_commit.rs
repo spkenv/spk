@@ -157,7 +157,12 @@ impl CmdCommit {
         // no path or reference given, commit the current runtime
         let mut runtime = spfs::active_runtime().await?;
 
-        if !runtime.status.editable {
+        // A non-editable runtime still mounts its upper dir read-only, so any
+        // uncommitted changes there are visible and are committed as usual.
+        // Tagging a platform of an unmodified runtime is a legitimate use, so
+        // only other kinds of commit require the runtime to be editable.
+        let is_tagged_platform = self.kind.as_deref() == Some("platform") && !self.tags.is_empty();
+        if !runtime.status.editable && !is_tagged_platform {
             return Err(spfs::Error::String(
                 "Active runtime is not editable, nothing to commit".into(),
             ));
